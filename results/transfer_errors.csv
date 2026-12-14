@@ -1,0 +1,7 @@
+river,model,TP,FN,FP,TN,accuracy,precision,recall,F1
+Severn,Persistence,122,27,27,1650,0.97,0.819,0.819,0.819
+Severn,Local (trained on Severn),146,3,372,1305,0.795,0.282,0.98,0.438
+Severn,Transfer (trained on Brahmaputra),0,149,0,1677,0.918,0.0,0.0,0.0
+Brahmaputra,Persistence,80,13,13,1720,0.986,0.86,0.86,0.86
+Brahmaputra,Local (trained on Brahmaputra),67,26,78,1655,0.943,0.462,0.72,0.563
+Brahmaputra,Transfer (trained on Severn),89,4,442,1291,0.756,0.168,0.957,0.285

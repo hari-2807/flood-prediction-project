@@ -1,0 +1,13 @@
+river,inputs,model,TP,FN,FP,TN,accuracy,precision,recall,F1
+Severn,A raw,Local,146,3,372,1305,0.795,0.282,0.98,0.438
+Severn,A raw,Transfer from Brahmaputra,0,149,0,1677,0.918,0.0,0.0,0.0
+Severn,B scaled,Local,146,3,372,1305,0.795,0.282,0.98,0.438
+Severn,B scaled,Transfer from Brahmaputra,77,72,106,1571,0.903,0.421,0.517,0.464
+Severn,"C scaled, no temp",Local,147,2,400,1277,0.78,0.269,0.987,0.422
+Severn,"C scaled, no temp",Transfer from Brahmaputra,113,36,171,1506,0.887,0.398,0.758,0.522
+Brahmaputra,A raw,Local,67,26,78,1655,0.943,0.462,0.72,0.563
+Brahmaputra,A raw,Transfer from Severn,89,4,442,1291,0.756,0.168,0.957,0.285
+Brahmaputra,B scaled,Local,67,26,79,1654,0.942,0.459,0.72,0.561
+Brahmaputra,B scaled,Transfer from Severn,15,78,20,1713,0.946,0.429,0.161,0.234
+Brahmaputra,"C scaled, no temp",Local,57,36,61,1672,0.947,0.483,0.613,0.54
+Brahmaputra,"C scaled, no temp",Transfer from Severn,16,77,30,1703,0.941,0.348,0.172,0.23

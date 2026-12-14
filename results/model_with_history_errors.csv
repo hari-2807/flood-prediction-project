@@ -1,0 +1,13 @@
+river,model,TP,FN,FP,TN,accuracy,precision,recall,F1
+Severn,Always no flood,0,149,0,1677,0.918,0.0,0.0,0.0
+Severn,Persistence,122,27,27,1650,0.97,0.819,0.819,0.819
+Severn,RF same-day,148,1,573,1104,0.686,0.205,0.993,0.34
+Severn,RF with history,146,3,372,1305,0.795,0.282,0.98,0.438
+Severn,RF same-day (training years),353,12,1119,5811,0.845,0.24,0.967,0.384
+Severn,RF with history (training years),362,3,647,6283,0.911,0.359,0.992,0.527
+Brahmaputra,Always no flood,0,93,0,1733,0.949,0.0,0.0,0.0
+Brahmaputra,Persistence,80,13,13,1720,0.986,0.86,0.86,0.86
+Brahmaputra,RF same-day,62,31,186,1547,0.881,0.25,0.667,0.364
+Brahmaputra,RF with history,67,26,78,1655,0.943,0.462,0.72,0.563
+Brahmaputra,RF same-day (training years),356,9,1198,5732,0.835,0.229,0.975,0.371
+Brahmaputra,RF with history (training years),364,1,564,6366,0.923,0.392,0.997,0.563

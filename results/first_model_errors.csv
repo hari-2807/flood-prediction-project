@@ -1,0 +1,9 @@
+river,model,TP,FN,FP,TN,accuracy,precision,recall,F1
+Severn,Always no flood,0,149,0,1677,0.918,0.0,0.0,0.0
+Severn,Persistence,122,27,27,1650,0.97,0.819,0.819,0.819
+Severn,Random Forest,76,73,224,1453,0.837,0.253,0.51,0.339
+Severn,Random Forest (training years),366,0,22,6917,0.997,0.943,1.0,0.971
+Brahmaputra,Always no flood,0,93,0,1733,0.949,0.0,0.0,0.0
+Brahmaputra,Persistence,80,13,13,1720,0.986,0.86,0.86,0.86
+Brahmaputra,Random Forest,21,72,30,1703,0.944,0.412,0.226,0.292
+Brahmaputra,Random Forest (training years),366,0,22,6917,0.997,0.943,1.0,0.971
