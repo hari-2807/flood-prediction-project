@@ -1,0 +1,734 @@
+FloodML: predicting river flood days on the River Severn and the Brahmaputra
+Hariharaan Murugesan Salaja (24160923), 7COM1075 MSc Final Project
+Code of notebooks 01 to 06, run in this order from the notebooks folder. Data files and the API key are not included.
+
+======================================================================
+01_load_data.ipynb
+======================================================================
+
+# --- code cell 1 ---
+import os
+import glob
+import pandas as pd
+import matplotlib.pyplot as plt
+import xarray as xr
+
+# --- code cell 2 ---
+def load_river(river):
+    # weather
+    weather = pd.read_csv("../data/raw/openmeteo/openmeteo_" + river + "_catchment_2000_2024.csv",
+                          index_col=0, parse_dates=True)
+    weather.columns = ["rain", "temp", "soil"]
+
+    # river flow
+    files = sorted(glob.glob("../data/raw/" + river + "/glofas_*.nc"))
+    frames = []
+    for f in files:
+        ds = xr.open_dataset(f)
+        frames.append(ds["avg_dis"].to_dataframe().reset_index())
+    flow = pd.concat(frames)
+
+    # main river = cell with the highest average flow
+    lat, lon = flow.groupby(["latitude", "longitude"])["avg_dis"].mean().idxmax()
+    flow = flow[(flow["latitude"] == lat) & (flow["longitude"] == lon)]
+
+    flow = flow.set_index("valid_time")["avg_dis"]
+    flow.index = flow.index - pd.Timedelta(days=1)   # value is for the day before
+    flow.name = "discharge"
+
+    return weather.join(flow, how="inner")
+
+# --- code cell 3 ---
+severn = load_river("severn")
+brahmaputra = load_river("brahmaputra")
+
+print("Severn:", severn.shape)
+print("Brahmaputra:", brahmaputra.shape)
+severn.head()
+
+# --- code cell 4 ---
+fig, ax = plt.subplots(2, 1, figsize=(12, 6))
+severn["discharge"].plot(ax=ax[0], title="Severn")
+brahmaputra["discharge"].plot(ax=ax[1], title="Brahmaputra")
+plt.tight_layout()
+plt.show()
+
+# --- code cell 5 ---
+os.makedirs("../data/processed", exist_ok=True)
+severn.to_csv("../data/processed/severn_joined.csv")
+brahmaputra.to_csv("../data/processed/brahmaputra_joined.csv")
+print("Saved")
+
+======================================================================
+02_clean_and_split.ipynb
+======================================================================
+
+# --- code cell 1 ---
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+
+# --- code cell 2 ---
+severn = pd.read_csv("../data/processed/severn_joined.csv", index_col=0, parse_dates=True)
+brahmaputra = pd.read_csv("../data/processed/brahmaputra_joined.csv", index_col=0, parse_dates=True)
+
+print("Severn:", severn.shape)
+print("Brahmaputra:", brahmaputra.shape)
+
+# --- code cell 3 ---
+def check(data, name):
+    print("---", name, "---")
+    print("Missing values:", data.isna().sum().sum())
+    print("Duplicate dates:", data.index.duplicated().sum())
+    print("Negative rain:", (data["rain"] < 0).sum())
+    print("Negative discharge:", (data["discharge"] < 0).sum())
+    all_days = pd.date_range(data.index.min(), data.index.max())
+    print("Missing days:", len(all_days) - len(data))
+    print(data.describe().round(2))
+
+check(severn, "Severn")
+check(brahmaputra, "Brahmaputra")
+
+# --- code cell 4 ---
+def clean(data):
+    data = data.dropna()                                          # missing values
+    data = data[~data.index.duplicated()]                         # duplicate dates
+    data = data[(data["rain"] >= 0) & (data["discharge"] >= 0)]   # impossible values
+    return data.sort_index()
+
+severn = clean(severn)
+brahmaputra = clean(brahmaputra)
+print("Severn after cleaning:", severn.shape)
+print("Brahmaputra after cleaning:", brahmaputra.shape)
+
+# --- code cell 5 ---
+def split(data):
+    train = data.loc["2000":"2019"].copy()
+    test = data.loc["2020":"2024"].copy()
+
+    threshold = np.percentile(train["discharge"], 95)   # from training years only
+    train["flood"] = (train["discharge"] > threshold).astype(int)
+    test["flood"] = (test["discharge"] > threshold).astype(int)
+
+    X_train = train[["rain", "temp", "soil"]]
+    y_train = train["flood"]
+    X_test = test[["rain", "temp", "soil"]]
+    y_test = test["flood"]
+
+    print("Flood threshold:", round(threshold), "m3/s")
+    print("Train:", len(train), "days,", y_train.sum(), "flood days")
+    print("Test:", len(test), "days,", y_test.sum(), "flood days")
+    return X_train, X_test, y_train, y_test
+
+print("Severn")
+X_train_s, X_test_s, y_train_s, y_test_s = split(severn)
+print("Brahmaputra")
+X_train_b, X_test_b, y_train_b, y_test_b = split(brahmaputra)
+
+# --- code cell 6 ---
+severn.to_csv("../data/processed/severn_clean.csv")
+brahmaputra.to_csv("../data/processed/brahmaputra_clean.csv")
+print("Saved")
+
+# --- code cell 7 ---
+rivers = [severn, brahmaputra]
+names = ["(a) River Severn", "(b) Brahmaputra"]
+
+fig, ax = plt.subplots(2, 1, figsize=(12, 6))
+for i in range(2):
+    data = rivers[i]
+    threshold = np.percentile(data.loc["2000":"2019", "discharge"], 95)
+    ax[i].plot(data.index, data["discharge"], linewidth=0.8, label="Daily discharge")
+    ax[i].axhline(threshold, color="red", linestyle="--", label="Flood threshold (95th percentile, 2000–2019)")
+    ax[i].axvline(pd.Timestamp("2020-01-01"), color="grey", linestyle=":", label="Start of test period")
+    ax[i].set_title(names[i])
+    ax[i].set_ylabel("Discharge (m³/s)")
+ax[1].set_xlabel("Date")
+
+handles, labels = ax[0].get_legend_handles_labels()   # one legend for both plots
+fig.legend(handles, labels, loc="lower center", ncol=3)
+plt.tight_layout(rect=[0, 0.06, 1, 1])                # leave space at the bottom for the legend
+plt.savefig("../figures/discharge_threshold_split.png", dpi=200)
+plt.show()
+
+# --- code cell 8 ---
+data_list = [severn.loc["2023-12-28":"2024-01-14"], brahmaputra.loc["2024-06-01":"2024-07-31"]]
+titles = ["(a) Severn, Dec 2023 to Jan 2024", "(b) Brahmaputra, Jun to Jul 2024"]
+thresholds = [120, 37715]
+
+fig, ax = plt.subplots(1, 2, figsize=(12, 4.5))
+for i in range(2):
+    data = data_list[i]
+    ax[i].bar(data.index, data["rain"], color="lightsteelblue")
+    ax[i].set_ylabel("Daily rainfall (mm)")
+    ax[i].set_title(titles[i])
+    right = ax[i].twinx()                 # second y-axis for discharge
+    right.plot(data.index, data["discharge"], color="tab:blue")
+    right.axhline(thresholds[i], color="red", linestyle="--")
+    right.set_ylabel("Discharge (m³/s)")
+
+fig.autofmt_xdate()                       # tilt the dates so they don't overlap
+plt.tight_layout()
+plt.savefig("../figures/rainfall_vs_discharge.png", dpi=200)
+plt.show()
+
+======================================================================
+03_first_model_and_errors.ipynb
+======================================================================
+
+# --- code cell 1 ---
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.ensemble import RandomForestClassifier
+
+# --- code cell 2 ---
+severn = pd.read_csv("../data/processed/severn_clean.csv", index_col=0, parse_dates=True)
+brahmaputra = pd.read_csv("../data/processed/brahmaputra_clean.csv", index_col=0, parse_dates=True)
+print("Severn:", severn.shape)
+print("Brahmaputra:", brahmaputra.shape)
+
+# --- code cell 3 ---
+def prepare(data):
+    threshold = np.percentile(data.loc["2000":"2019", "discharge"], 95)
+    data["flood"] = (data["discharge"] > threshold).astype(int)
+    train = data.loc["2000":"2019"]
+    test = data.loc["2020":"2024"]
+    return data, train, test, threshold
+
+severn, train_s, test_s, thr_s = prepare(severn)
+brahmaputra, train_b, test_b, thr_b = prepare(brahmaputra)
+print("Severn:", round(thr_s), "m3/s,", test_s["flood"].sum(), "test flood days")
+print("Brahmaputra:", round(thr_b), "m3/s,", test_b["flood"].sum(), "test flood days")
+
+# --- code cell 4 ---
+def errors(y_true, y_pred):
+    y_true = np.array(y_true)
+    y_pred = np.array(y_pred)
+    tp = int(((y_true == 1) & (y_pred == 1)).sum())   # flood caught
+    fn = int(((y_true == 1) & (y_pred == 0)).sum())   # flood missed
+    fp = int(((y_true == 0) & (y_pred == 1)).sum())   # false alarm
+    tn = int(((y_true == 0) & (y_pred == 0)).sum())   # dry day, correct
+    accuracy = (tp + tn) / len(y_true)
+    precision = tp / (tp + fp) if (tp + fp) > 0 else 0
+    recall = tp / (tp + fn) if (tp + fn) > 0 else 0
+    f1 = 2 * precision * recall / (precision + recall) if (precision + recall) > 0 else 0
+    return {"TP": tp, "FN": fn, "FP": fp, "TN": tn,
+            "accuracy": round(accuracy, 3), "precision": round(precision, 3),
+            "recall": round(recall, 3), "F1": round(f1, 3)}
+
+# --- code cell 5 ---
+def baselines(data, test):
+    always_no = np.zeros(len(test), dtype=int)                            # predicts 0 every day
+    persistence = data["flood"].shift(1).loc[test.index].astype(int)   # yesterday's label
+    return always_no, persistence
+
+# --- code cell 6 ---
+inputs = ["rain", "temp", "soil"]
+
+def random_forest(train, test):
+    model = RandomForestClassifier(n_estimators=200, class_weight="balanced", random_state=42)
+    model.fit(train[inputs], train["flood"])     # learn from the training years
+    pred_train = model.predict(train[inputs])    # to check overfitting
+    pred_test = model.predict(test[inputs])      # the real test
+    return model, pred_train, pred_test
+
+# --- code cell 7 ---
+results = []
+
+def add_row(river, model_name, real, pred):
+    row = {"river": river, "model": model_name}
+    row.update(errors(real, pred))
+    results.append(row)
+
+# Severn
+always_no_s, persistence_s = baselines(severn, test_s)
+model_s, pred_train_s, pred_test_s = random_forest(train_s, test_s)
+add_row("Severn", "Always no flood", test_s["flood"], always_no_s)
+add_row("Severn", "Persistence", test_s["flood"], persistence_s)
+add_row("Severn", "Random Forest", test_s["flood"], pred_test_s)
+add_row("Severn", "Random Forest (training years)", train_s["flood"], pred_train_s)
+
+# Brahmaputra
+always_no_b, persistence_b = baselines(brahmaputra, test_b)
+model_b, pred_train_b, pred_test_b = random_forest(train_b, test_b)
+add_row("Brahmaputra", "Always no flood", test_b["flood"], always_no_b)
+add_row("Brahmaputra", "Persistence", test_b["flood"], persistence_b)
+add_row("Brahmaputra", "Random Forest", test_b["flood"], pred_test_b)
+add_row("Brahmaputra", "Random Forest (training years)", train_b["flood"], pred_train_b)
+
+results = pd.DataFrame(results)
+results
+
+# --- code cell 8 ---
+print("Severn")
+print(pd.Series(model_s.feature_importances_, index=inputs).round(3))
+print("Brahmaputra")
+print(pd.Series(model_b.feature_importances_, index=inputs).round(3))
+
+# --- code cell 9 ---
+tests = [test_s, test_b]
+preds = [pred_test_s, pred_test_b]
+thresholds = [thr_s, thr_b]
+titles = ["(a) Severn: Random Forest on the test years 2020–2024",
+          "(b) Brahmaputra: Random Forest on the test years 2020–2024"]
+
+fig, ax = plt.subplots(2, 1, figsize=(12, 6))
+for i in range(2):
+    test = tests[i]
+    real = test["flood"].values
+    pred = preds[i]
+    caught = (real == 1) & (pred == 1)
+    missed = (real == 1) & (pred == 0)
+    false_alarm = (real == 0) & (pred == 1)
+
+    ax[i].plot(test.index, test["discharge"], linewidth=0.8, color="grey", label="Daily discharge")
+    ax[i].axhline(thresholds[i], color="red", linestyle="--", label="Flood threshold")
+    ax[i].scatter(test.index[caught], test["discharge"][caught], s=10, color="green", label="Caught (TP)")
+    ax[i].scatter(test.index[missed], test["discharge"][missed], s=10, color="orange", label="Missed (FN)")
+    ax[i].scatter(test.index[false_alarm], test["discharge"][false_alarm], s=10, color="purple", label="False alarm (FP)")
+    ax[i].set_title(titles[i])
+    ax[i].set_ylabel("Discharge (m³/s)")
+ax[1].set_xlabel("Date")
+
+handles, labels = ax[0].get_legend_handles_labels()
+fig.legend(handles, labels, loc="lower center", ncol=5)
+plt.tight_layout(rect=[0, 0.06, 1, 1])
+plt.savefig("../figures/first_model_errors.png", dpi=200)
+plt.show()
+
+# --- code cell 10 ---
+import os
+os.makedirs("../results", exist_ok=True)
+results.to_csv("../results/first_model_errors.csv", index=False)
+print("Saved")
+
+# --- code cell 11 ---
+print("Severn:", errors(train_s["flood"], model_s.predict(train_s[inputs])))
+print("Brahmaputra:", errors(train_b["flood"], model_b.predict(train_b[inputs])))
+
+# --- code cell 12 ---
+from sklearn.metrics import precision_score, recall_score, f1_score
+
+print("Severn - mine:", errors(test_s["flood"], pred_test_s))
+print("Severn - scikit-learn:",
+      round(precision_score(test_s["flood"], pred_test_s), 3),
+      round(recall_score(test_s["flood"], pred_test_s), 3),
+      round(f1_score(test_s["flood"], pred_test_s), 3))
+
+print("Brahmaputra - mine:", errors(test_b["flood"], pred_test_b))
+print("Brahmaputra - scikit-learn:",
+      round(precision_score(test_b["flood"], pred_test_b), 3),
+      round(recall_score(test_b["flood"], pred_test_b), 3),
+      round(f1_score(test_b["flood"], pred_test_b), 3))
+
+======================================================================
+04_model_with_history.ipynb
+======================================================================
+
+# --- code cell 1 ---
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.ensemble import RandomForestClassifier
+
+# --- code cell 2 ---
+severn = pd.read_csv("../data/processed/severn_clean.csv", index_col=0, parse_dates=True)
+brahmaputra = pd.read_csv("../data/processed/brahmaputra_clean.csv", index_col=0, parse_dates=True)
+print("Severn:", severn.shape)
+print("Brahmaputra:", brahmaputra.shape)
+
+# --- code cell 3 ---
+def add_history(data):
+    data["rain_3d"] = data["rain"].shift(1).rolling(3).sum()     # rain over the previous 3 days
+    data["rain_7d"] = data["rain"].shift(1).rolling(7).sum()
+    data["rain_10d"] = data["rain"].shift(1).rolling(10).sum()
+    data["soil_yesterday"] = data["soil"].shift(1)
+    return data.dropna()   # the first 10 days have no full history
+
+severn = add_history(severn)
+brahmaputra = add_history(brahmaputra)
+print("Severn:", severn.shape)
+print("Brahmaputra:", brahmaputra.shape)
+
+# --- code cell 4 ---
+def prepare(data):
+    threshold = np.percentile(data.loc["2000":"2019", "discharge"], 95)
+    data["flood"] = (data["discharge"] > threshold).astype(int)
+    train = data.loc["2000":"2019"]
+    test = data.loc["2020":"2024"]
+    return data, train, test, threshold
+
+severn, train_s, test_s, thr_s = prepare(severn)
+brahmaputra, train_b, test_b, thr_b = prepare(brahmaputra)
+print("Severn:", round(thr_s), "m3/s,", test_s["flood"].sum(), "test flood days")
+print("Brahmaputra:", round(thr_b), "m3/s,", test_b["flood"].sum(), "test flood days")
+
+# --- code cell 5 ---
+def errors(y_true, y_pred):
+    y_true = np.array(y_true)
+    y_pred = np.array(y_pred)
+    tp = int(((y_true == 1) & (y_pred == 1)).sum())   # flood caught
+    fn = int(((y_true == 1) & (y_pred == 0)).sum())   # flood missed
+    fp = int(((y_true == 0) & (y_pred == 1)).sum())   # false alarm
+    tn = int(((y_true == 0) & (y_pred == 0)).sum())   # dry day, correct
+    accuracy = (tp + tn) / len(y_true)
+    precision = tp / (tp + fp) if (tp + fp) > 0 else 0
+    recall = tp / (tp + fn) if (tp + fn) > 0 else 0
+    f1 = 2 * precision * recall / (precision + recall) if (precision + recall) > 0 else 0
+    return {"TP": tp, "FN": fn, "FP": fp, "TN": tn,
+            "accuracy": round(accuracy, 3), "precision": round(precision, 3),
+            "recall": round(recall, 3), "F1": round(f1, 3)}
+
+def baselines(data, test):
+    always_no = np.zeros(len(test), dtype=int)                            # predicts 0 every day
+    persistence = data["flood"].shift(1).loc[test.index].astype(int)   # yesterday's label
+    return always_no, persistence
+
+# --- code cell 6 ---
+same_day = ["rain", "temp", "soil"]
+with_history = ["rain", "temp", "soil", "rain_3d", "rain_7d", "rain_10d", "soil_yesterday"]
+
+def random_forest(train, test, inputs):
+    model = RandomForestClassifier(n_estimators=200, min_samples_leaf=20,   # 20 days per leaf stops overfitting
+                                   class_weight="balanced", random_state=42)
+    model.fit(train[inputs], train["flood"])
+    pred_train = model.predict(train[inputs])
+    pred_test = model.predict(test[inputs])
+    return model, pred_train, pred_test
+
+# --- code cell 7 ---
+results = []
+
+def add_row(river, model_name, real, pred):
+    row = {"river": river, "model": model_name}
+    row.update(errors(real, pred))
+    results.append(row)
+
+# Severn
+always_no_s, persistence_s = baselines(severn, test_s)
+model1_s, pred_train1_s, pred_test1_s = random_forest(train_s, test_s, same_day)
+model2_s, pred_train2_s, pred_test2_s = random_forest(train_s, test_s, with_history)
+add_row("Severn", "Always no flood", test_s["flood"], always_no_s)
+add_row("Severn", "Persistence", test_s["flood"], persistence_s)
+add_row("Severn", "RF same-day", test_s["flood"], pred_test1_s)
+add_row("Severn", "RF with history", test_s["flood"], pred_test2_s)
+add_row("Severn", "RF same-day (training years)", train_s["flood"], pred_train1_s)
+add_row("Severn", "RF with history (training years)", train_s["flood"], pred_train2_s)
+
+# Brahmaputra
+always_no_b, persistence_b = baselines(brahmaputra, test_b)
+model1_b, pred_train1_b, pred_test1_b = random_forest(train_b, test_b, same_day)
+model2_b, pred_train2_b, pred_test2_b = random_forest(train_b, test_b, with_history)
+add_row("Brahmaputra", "Always no flood", test_b["flood"], always_no_b)
+add_row("Brahmaputra", "Persistence", test_b["flood"], persistence_b)
+add_row("Brahmaputra", "RF same-day", test_b["flood"], pred_test1_b)
+add_row("Brahmaputra", "RF with history", test_b["flood"], pred_test2_b)
+add_row("Brahmaputra", "RF same-day (training years)", train_b["flood"], pred_train1_b)
+add_row("Brahmaputra", "RF with history (training years)", train_b["flood"], pred_train2_b)
+
+results = pd.DataFrame(results)
+results
+
+# --- code cell 8 ---
+print("Severn")
+print(pd.Series(model2_s.feature_importances_, index=with_history).sort_values(ascending=False).round(3))
+print("Brahmaputra")
+print(pd.Series(model2_b.feature_importances_, index=with_history).sort_values(ascending=False).round(3))
+
+# --- code cell 9 ---
+tests = [test_s, test_b]
+preds = [pred_test2_s, pred_test2_b]
+thresholds = [thr_s, thr_b]
+titles = ["(a) Severn: Random Forest with history, test years 2020–2024",
+          "(b) Brahmaputra: Random Forest with history, test years 2020–2024"]
+
+fig, ax = plt.subplots(2, 1, figsize=(12, 6))
+for i in range(2):
+    test = tests[i]
+    real = test["flood"].values
+    pred = preds[i]
+    caught = (real == 1) & (pred == 1)
+    missed = (real == 1) & (pred == 0)
+    false_alarm = (real == 0) & (pred == 1)
+
+    ax[i].plot(test.index, test["discharge"], linewidth=0.8, color="grey", label="Daily discharge")
+    ax[i].axhline(thresholds[i], color="red", linestyle="--", label="Flood threshold")
+    ax[i].scatter(test.index[caught], test["discharge"][caught], s=10, color="green", label="Caught (TP)")
+    ax[i].scatter(test.index[missed], test["discharge"][missed], s=10, color="orange", label="Missed (FN)")
+    ax[i].scatter(test.index[false_alarm], test["discharge"][false_alarm], s=10, color="purple", label="False alarm (FP)")
+    ax[i].set_title(titles[i])
+    ax[i].set_ylabel("Discharge (m³/s)")
+ax[1].set_xlabel("Date")
+
+handles, labels = ax[0].get_legend_handles_labels()
+fig.legend(handles, labels, loc="lower center", ncol=5)
+plt.tight_layout(rect=[0, 0.06, 1, 1])
+plt.savefig("../figures/model_with_history_errors.png", dpi=200)
+plt.show()
+
+# --- code cell 10 ---
+import os
+os.makedirs("../results", exist_ok=True)
+results.to_csv("../results/model_with_history_errors.csv", index=False)
+print("Saved")
+
+======================================================================
+05_transfer_test.ipynb
+======================================================================
+
+# --- code cell 1 ---
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.ensemble import RandomForestClassifier
+
+# --- code cell 2 ---
+severn = pd.read_csv("../data/processed/severn_clean.csv", index_col=0, parse_dates=True)
+brahmaputra = pd.read_csv("../data/processed/brahmaputra_clean.csv", index_col=0, parse_dates=True)
+
+# --- code cell 3 ---
+def add_history(data):
+    data["rain_3d"] = data["rain"].shift(1).rolling(3).sum()     # rain over the previous 3 days
+    data["rain_7d"] = data["rain"].shift(1).rolling(7).sum()
+    data["rain_10d"] = data["rain"].shift(1).rolling(10).sum()
+    data["soil_yesterday"] = data["soil"].shift(1)
+    return data.dropna()   # the first 10 days have no full history
+
+severn = add_history(severn)
+brahmaputra = add_history(brahmaputra)
+
+# --- code cell 4 ---
+def prepare(data):
+    threshold = np.percentile(data.loc["2000":"2019", "discharge"], 95)
+    data["flood"] = (data["discharge"] > threshold).astype(int)
+    train = data.loc["2000":"2019"]
+    test = data.loc["2020":"2024"]
+    return data, train, test
+
+severn, train_s, test_s = prepare(severn)
+brahmaputra, train_b, test_b = prepare(brahmaputra)
+
+print("Severn test flood days:", test_s["flood"].sum())
+print("Brahmaputra test flood days:", test_b["flood"].sum())
+
+# --- code cell 5 ---
+def errors(y_true, y_pred):
+    y_true = np.array(y_true)
+    y_pred = np.array(y_pred)
+    tp = int(((y_true == 1) & (y_pred == 1)).sum())   # flood caught
+    fn = int(((y_true == 1) & (y_pred == 0)).sum())   # flood missed
+    fp = int(((y_true == 0) & (y_pred == 1)).sum())   # false alarm
+    tn = int(((y_true == 0) & (y_pred == 0)).sum())   # dry day, correct
+    accuracy = (tp + tn) / len(y_true)
+    precision = tp / (tp + fp) if (tp + fp) > 0 else 0
+    recall = tp / (tp + fn) if (tp + fn) > 0 else 0
+    f1 = 2 * precision * recall / (precision + recall) if (precision + recall) > 0 else 0
+    return {"TP": tp, "FN": fn, "FP": fp, "TN": tn,
+            "accuracy": round(accuracy, 3), "precision": round(precision, 3),
+            "recall": round(recall, 3), "F1": round(f1, 3)}
+
+# --- code cell 6 ---
+inputs = ["rain", "temp", "soil", "rain_3d", "rain_7d", "rain_10d", "soil_yesterday"]
+
+def train_model(train):
+    model = RandomForestClassifier(n_estimators=200, min_samples_leaf=20,
+                                   class_weight="balanced", random_state=42)
+    model.fit(train[inputs], train["flood"])
+    return model
+
+model_s = train_model(train_s)   # learned on the Severn
+model_b = train_model(train_b)   # learned on the Brahmaputra
+
+# --- code cell 7 ---
+local_s = model_s.predict(test_s[inputs])          # Severn model on the Severn
+transfer_to_s = model_b.predict(test_s[inputs])    # Brahmaputra model on the Severn
+
+local_b = model_b.predict(test_b[inputs])          # Brahmaputra model on the Brahmaputra
+transfer_to_b = model_s.predict(test_b[inputs])    # Severn model on the Brahmaputra
+
+# persistence: today's flood state = yesterday's
+persistence_s = severn["flood"].shift(1).loc[test_s.index]
+persistence_b = brahmaputra["flood"].shift(1).loc[test_b.index]
+
+# --- code cell 8 ---
+results = []
+
+def add_row(river, model_name, real, pred):
+    row = {"river": river, "model": model_name}
+    row.update(errors(real, pred))
+    results.append(row)
+
+add_row("Severn", "Persistence", test_s["flood"], persistence_s)
+add_row("Severn", "Local (trained on Severn)", test_s["flood"], local_s)
+add_row("Severn", "Transfer (trained on Brahmaputra)", test_s["flood"], transfer_to_s)
+
+add_row("Brahmaputra", "Persistence", test_b["flood"], persistence_b)
+add_row("Brahmaputra", "Local (trained on Brahmaputra)", test_b["flood"], local_b)
+add_row("Brahmaputra", "Transfer (trained on Severn)", test_b["flood"], transfer_to_b)
+
+results = pd.DataFrame(results)
+results
+
+# --- code cell 9 ---
+f1 = results["F1"].values
+f1_severn = f1[0:3]   # rows 0-2: Severn
+f1_brahma = f1[3:6]   # rows 3-5: Brahmaputra
+colours = ["grey", "tab:blue", "tab:orange"]
+
+fig, ax = plt.subplots(1, 2, figsize=(10, 4), sharey=True)
+ax[0].bar(["Persistence", "Local", "Transfer\n(from Brahmaputra)"], f1_severn, color=colours)
+ax[0].set_title("(a) Tested on the Severn")
+ax[0].set_ylabel("F1 on flood days (2020–2024)")
+ax[1].bar(["Persistence", "Local", "Transfer\n(from Severn)"], f1_brahma, color=colours)
+ax[1].set_title("(b) Tested on the Brahmaputra")
+
+for i in range(3):   # write the value above each bar
+    ax[0].text(i, f1_severn[i] + 0.02, f"{f1_severn[i]:.3f}", ha="center")
+    ax[1].text(i, f1_brahma[i] + 0.02, f"{f1_brahma[i]:.3f}", ha="center")
+
+ax[0].set_ylim(0, 1)
+plt.tight_layout()
+plt.savefig("../figures/transfer_f1.png", dpi=200)
+plt.show()
+
+# --- code cell 10 ---
+import os
+os.makedirs("../results", exist_ok=True)
+results.to_csv("../results/transfer_errors.csv", index=False)
+print("Saved")
+
+======================================================================
+06_why_transfer_failed.ipynb
+======================================================================
+
+# --- code cell 1 ---
+import pandas as pd
+import numpy as np
+from sklearn.ensemble import RandomForestClassifier
+
+# --- code cell 2 ---
+severn = pd.read_csv("../data/processed/severn_clean.csv", index_col=0, parse_dates=True)
+brahmaputra = pd.read_csv("../data/processed/brahmaputra_clean.csv", index_col=0, parse_dates=True)
+
+def add_history(data):
+    data["rain_3d"] = data["rain"].shift(1).rolling(3).sum()     # rain over the previous 3 days
+    data["rain_7d"] = data["rain"].shift(1).rolling(7).sum()
+    data["rain_10d"] = data["rain"].shift(1).rolling(10).sum()
+    data["soil_yesterday"] = data["soil"].shift(1)
+    return data.dropna()
+
+def prepare(data):
+    threshold = np.percentile(data.loc["2000":"2019", "discharge"], 95)
+    data["flood"] = (data["discharge"] > threshold).astype(int)
+    train = data.loc["2000":"2019"]
+    test = data.loc["2020":"2024"]
+    return train, test
+
+severn = add_history(severn)
+brahmaputra = add_history(brahmaputra)
+train_s, test_s = prepare(severn)
+train_b, test_b = prepare(brahmaputra)
+print("Severn test flood days:", test_s["flood"].sum())
+print("Brahmaputra test flood days:", test_b["flood"].sum())
+
+# --- code cell 3 ---
+def errors(y_true, y_pred):
+    y_true = np.array(y_true)
+    y_pred = np.array(y_pred)
+    tp = int(((y_true == 1) & (y_pred == 1)).sum())   # flood caught
+    fn = int(((y_true == 1) & (y_pred == 0)).sum())   # flood missed
+    fp = int(((y_true == 0) & (y_pred == 1)).sum())   # false alarm
+    tn = int(((y_true == 0) & (y_pred == 0)).sum())   # dry day, correct
+    accuracy = (tp + tn) / len(y_true)
+    precision = tp / (tp + fp) if (tp + fp) > 0 else 0
+    recall = tp / (tp + fn) if (tp + fn) > 0 else 0
+    f1 = 2 * precision * recall / (precision + recall) if (precision + recall) > 0 else 0
+    return {"TP": tp, "FN": fn, "FP": fp, "TN": tn,
+            "accuracy": round(accuracy, 3), "precision": round(precision, 3),
+            "recall": round(recall, 3), "F1": round(f1, 3)}
+
+def train_model(X, y):
+    model = RandomForestClassifier(n_estimators=200, min_samples_leaf=20,
+                                   class_weight="balanced", random_state=42)
+    model.fit(X, y)
+    return model
+
+# --- code cell 4 ---
+def scale(train, test, inputs):
+    mean = train[inputs].mean()      # from the training years only
+    std = train[inputs].std()
+    train_scaled = (train[inputs] - mean) / std
+    test_scaled = (test[inputs] - mean) / std
+    return train_scaled, test_scaled
+
+all_inputs = ["rain", "temp", "soil", "rain_3d", "rain_7d", "rain_10d", "soil_yesterday"]
+no_temp = ["rain", "soil", "rain_3d", "rain_7d", "rain_10d", "soil_yesterday"]
+
+# --- code cell 5 ---
+# A: raw inputs
+model_s = train_model(train_s[all_inputs], train_s["flood"])
+model_b = train_model(train_b[all_inputs], train_b["flood"])
+
+raw_local_s = model_s.predict(test_s[all_inputs])          # Severn model on the Severn
+raw_transfer_to_s = model_b.predict(test_s[all_inputs])    # Brahmaputra model on the Severn
+raw_local_b = model_b.predict(test_b[all_inputs])          # Brahmaputra model on the Brahmaputra
+raw_transfer_to_b = model_s.predict(test_b[all_inputs])    # Severn model on the Brahmaputra
+
+# --- code cell 6 ---
+# B: inputs scaled to each river's own training years
+Xtrain_s, Xtest_s = scale(train_s, test_s, all_inputs)
+Xtrain_b, Xtest_b = scale(train_b, test_b, all_inputs)
+
+model_s = train_model(Xtrain_s, train_s["flood"])
+model_b = train_model(Xtrain_b, train_b["flood"])
+
+scaled_local_s = model_s.predict(Xtest_s)
+scaled_transfer_to_s = model_b.predict(Xtest_s)    # Brahmaputra model on the scaled Severn
+scaled_local_b = model_b.predict(Xtest_b)
+scaled_transfer_to_b = model_s.predict(Xtest_b)    # Severn model on the scaled Brahmaputra
+
+# --- code cell 7 ---
+# C: scaled inputs without temperature (the rivers flood in opposite seasons)
+Xtrain_s, Xtest_s = scale(train_s, test_s, no_temp)
+Xtrain_b, Xtest_b = scale(train_b, test_b, no_temp)
+
+model_s = train_model(Xtrain_s, train_s["flood"])
+model_b = train_model(Xtrain_b, train_b["flood"])
+
+notemp_local_s = model_s.predict(Xtest_s)
+notemp_transfer_to_s = model_b.predict(Xtest_s)
+notemp_local_b = model_b.predict(Xtest_b)
+notemp_transfer_to_b = model_s.predict(Xtest_b)
+
+# --- code cell 8 ---
+results = []
+
+def add_row(river, inputs_used, model_name, real, pred):
+    row = {"river": river, "inputs": inputs_used, "model": model_name}
+    row.update(errors(real, pred))
+    results.append(row)
+
+add_row("Severn", "A raw", "Local", test_s["flood"], raw_local_s)
+add_row("Severn", "A raw", "Transfer from Brahmaputra", test_s["flood"], raw_transfer_to_s)
+add_row("Severn", "B scaled", "Local", test_s["flood"], scaled_local_s)
+add_row("Severn", "B scaled", "Transfer from Brahmaputra", test_s["flood"], scaled_transfer_to_s)
+add_row("Severn", "C scaled, no temp", "Local", test_s["flood"], notemp_local_s)
+add_row("Severn", "C scaled, no temp", "Transfer from Brahmaputra", test_s["flood"], notemp_transfer_to_s)
+
+add_row("Brahmaputra", "A raw", "Local", test_b["flood"], raw_local_b)
+add_row("Brahmaputra", "A raw", "Transfer from Severn", test_b["flood"], raw_transfer_to_b)
+add_row("Brahmaputra", "B scaled", "Local", test_b["flood"], scaled_local_b)
+add_row("Brahmaputra", "B scaled", "Transfer from Severn", test_b["flood"], scaled_transfer_to_b)
+add_row("Brahmaputra", "C scaled, no temp", "Local", test_b["flood"], notemp_local_b)
+add_row("Brahmaputra", "C scaled, no temp", "Transfer from Severn", test_b["flood"], notemp_transfer_to_b)
+
+results = pd.DataFrame(results)
+results
+
+# --- code cell 9 ---
+import os
+os.makedirs("../results", exist_ok=True)
+results.to_csv("../results/transfer_scaled_errors.csv", index=False)
+print("Saved")
+
