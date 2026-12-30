@@ -1,79 +1,83 @@
-# 🌊 FloodML: Can a flood model cross continents?
+# FloodML: Predicting River Flood Days on the Severn and the Brahmaputra
 
-**Predicting river flood days with machine learning on the River Severn (UK) and the Brahmaputra (India), and testing whether a model trained on one river works on the other.**
+MSc Data Science and Analytics (with Advanced Research) final project, University of Hertfordshire (7COM1075).
+Author: Hariharaan Murugesan Salaja
 
-![Python](https://img.shields.io/badge/Python-3.11-blue)
-![scikit-learn](https://img.shields.io/badge/scikit--learn-Random%20Forest-orange)
-![Data](https://img.shields.io/badge/Data-GloFAS%20v4%20%7C%20Open--Meteo-green)
-![Status](https://img.shields.io/badge/Status-Complete-brightgreen)
+This project uses machine learning on open weather data to predict flood days on two contrasting rivers:
 
-MSc Data Science and Analytics (with Advanced Research) final project, University of Hertfordshire (7COM1075), 2026.
+- **River Severn at Bewdley, UK** (temperate, floods mainly in winter)
+- **Brahmaputra at Guwahati, Assam, India** (monsoon, floods mainly in summer)
 
----
-
-## Overview
-
-Floods are costly, and many flood-prone regions, such as Assam in north-east India, have few river gauges with open data. If a flood model trained on a well-measured river could be **borrowed** by another river, places with little data could still get warnings.
-
-This project tests that idea on two rivers that could hardly be more different:
-
-| | River Severn at Bewdley (UK) | Brahmaputra at Guwahati (India) |
-|---|---|---|
-| Typical flow | about 49 m³/s | about 14,400 m³/s |
-| Flood season | Winter | Summer monsoon |
-| Flood type | Fast: peaks a day after heavy rain | Slow: builds over weeks of monsoon rain |
-
-**Research question:** how well can a machine learning model predict flood days from open weather data within each river, and how well does it transfer between them?
+It also runs a **two-way transfer test**: a model trained on one river is tested on the other.
 
 ---
 
-## Key results
+## Research questions
 
-All scores are **F1 on flood days** over the unseen test years 2020–2024.
+1. How well can a Random Forest predict flood days on each river from rainfall, temperature and soil moisture?
+2. Does a model trained on one river work on the other, in both directions?
+3. If transfer fails, why?
 
-| Model | Severn | Brahmaputra |
+---
+
+## Data
+
+| Source | What it gives | Use in this project |
 |---|---|---|
-| Always "no flood" (baseline) | 0.000 *(92% accuracy!)* | 0.000 *(95% accuracy!)* |
-| Persistence: today = yesterday (baseline) | **0.819** | **0.860** |
-| Random Forest, same-day weather | 0.339 | 0.292 |
-| Random Forest + previous days' rain and soil | 0.438 | 0.563 |
-| **Transfer**, raw inputs | 0.000 *(from Brahmaputra)* | 0.285 *(from Severn)* |
-| **Transfer**, inputs scaled to each river | **0.522** *(from Brahmaputra)* | 0.230 *(from Severn)* |
+| [GloFAS v4](https://ewds.climate.copernicus.eu/) (Copernicus Emergency Management Service) | Modelled daily river discharge (m³/s), about 5 km grid | River flow and flood labels |
+| [Open-Meteo Historical Weather API](https://open-meteo.com/) (ERA5) | Daily rain (mm), temperature (°C), soil moisture (m³/m³) | Model inputs, averaged over 8 Severn and 13 Brahmaputra points |
 
-**What this shows:**
-- 📉 **Accuracy misleads** for rare floods: a model that never warns still scores 92–95%.
-- 🌧️ **Past rain and wet ground matter most:** multi-day rainfall and soil moisture beat same-day weather.
-- 🔁 **Transfer works only one way.** Once inputs were scaled to each river's normal range, the Brahmaputra model worked on the Severn, but the Severn model still failed on the Brahmaputra, because the Severn's data never shows a slow monsoon flood.
-- **Takeaway:** a flood model can be moved to another river only if the two rivers **flood in a similar way**, not just if their numbers are put on the same scale.
+- Period: 1 Jan 2000 to 30 Dec 2024 (9,131 days per river)
+- GloFAS dates are shifted back one day, because each value describes the day before its date
+- The grid cell with the highest mean flow is used as the main river
 
-<p align="center">
-  <img src="figures/transfer_f1.png" width="720" alt="F1 of persistence, local and transferred models on each river">
-</p>
+**The data files are not included in this repository** because of their size and licence terms. To get them:
+
+1. Register for a free Copernicus account and save your own API key in `~/.cdsapirc` (never commit this file).
+2. Download GloFAS v4 historical discharge for each catchment into `data/raw/severn/` and `data/raw/brahmaputra/`.
+3. Download Open-Meteo daily data for the catchment points into `data/raw/openmeteo/`.
+
+Contains modified Copernicus Emergency Management Service information (2000–2024).
 
 ---
 
 ## Method
 
-```
-GloFAS river flow ─┐
-                   ├─► join by date ─► check & clean ─► flood label (95th percentile)
-Open-Meteo weather ┘                                        │
-                                                            ▼
-               date split: train 2000–2019 │ test 2020–2024
-                                                            │
-                     ┌──────────────────────────────────────┤
-                     ▼                                      ▼
-        Random Forest within each river           Transfer: train on one river,
-        (vs. always-no-flood & persistence)       test on the other (raw & scaled)
-```
+- **Flood day:** discharge above the 95th percentile of the training years (2000–2019)
+- **Split by date:** train 2000–2019 (7,305 days), test 2020–2024 (1,826 days), no shuffling
+- **Model:** `RandomForestClassifier(n_estimators=200, class_weight="balanced", random_state=42)`, with `min_samples_leaf=20` from notebook 04
+- **History inputs:** rain over the previous 3, 7 and 10 days and yesterday's soil moisture, all built with `shift(1)` so the model never sees the future
+- **Scores:** TP, FN, FP, TN, precision, recall and F1 on flood days
+- **Baselines:** "always no flood" and persistence (copy yesterday's flood label)
 
-- **Data:** 9,131 days per river (1 Jan 2000 – 30 Dec 2024).
-- **Flood day:** discharge above the **95th percentile of the training years** (Severn 120 m³/s, Brahmaputra 37,715 m³/s).
-- **Split:** by date with no shuffling, so the model never sees the future (7,305 training days, 1,826 test days).
-- **Inputs:** rain, temperature and soil moisture, plus **rain over the previous 3, 7 and 10 days** and **yesterday's soil moisture**. All history inputs use only earlier days, so there's no leakage.
-- **Model:** `RandomForestClassifier(n_estimators=200, min_samples_leaf=20, class_weight="balanced", random_state=42)`.
-- **Measures:** TP / FN / FP / TN, precision, recall and F1, computed by a custom function checked against scikit-learn.
-- **Framework:** CRISP-DM.
+---
+
+## Results (test years 2020–2024, F1 on flood days)
+
+### Within each river
+
+| Model | Severn | Brahmaputra |
+|---|---|---|
+| Always no flood | 0.000 | 0.000 |
+| Persistence (yesterday's label) | **0.819** | **0.860** |
+| First Random Forest (same-day inputs) | 0.339 | 0.292 |
+| Same-day inputs + leaf limit | 0.340 | 0.364 |
+| With previous days' rain + leaf limit | 0.438 | 0.563 |
+
+### Transfer between rivers
+
+| Inputs | Severn local | Brahmaputra → Severn | Brahmaputra local | Severn → Brahmaputra |
+|---|---|---|---|---|
+| A: raw | 0.438 | 0.000 | 0.563 | 0.285 |
+| B: scaled to each river | 0.438 | 0.464 | 0.561 | 0.234 |
+| C: scaled, no temperature | 0.422 | **0.522** | 0.540 | 0.230 |
+
+### Main findings
+
+- The models caught most flood days but stayed below persistence, because they predict the same day and do not use past river flow.
+- With raw inputs, transfer failed both ways. The Brahmaputra model gave no warnings at all on the Severn (accuracy 0.918, recall 0).
+- Scaling each river's inputs to its own climate fixed Brahmaputra → Severn, but not Severn → Brahmaputra. Transfer was **asymmetric**.
+- With only two rivers, these results are a case study, not a general rule.
 
 ---
 
@@ -81,74 +85,70 @@ Open-Meteo weather ┘                                        │
 
 ```
 FloodML/
+├── data/                  (not included; see Data section)
+│   ├── raw/
+│   └── processed/
 ├── notebooks/
-│   ├── 01_load_data.ipynb               # load GloFAS + Open-Meteo, join by date
-│   ├── 02_clean_and_split.ipynb         # checks, cleaning, flood label, split, Figures 1–2
-│   ├── 03_first_model_and_errors.ipynb  # baselines + first Random Forest, error analysis
-│   ├── 04_model_with_history.ipynb      # adds previous days' rain and soil moisture
-│   ├── 05_transfer_test.ipynb           # train on one river, test on the other
-│   └── 06_why_transfer_failed.ipynb     # raw vs scaled vs scaled-without-temperature
-├── figures/                             # all plots used in the report
-├── results/                             # result tables as CSV
-├── data/                                # not included (see below)
+│   ├── 01_load_data.ipynb
+│   ├── 02_clean_and_split.ipynb
+│   ├── 03_first_model_and_errors.ipynb
+│   ├── 04_model_with_history.ipynb
+│   ├── 05_transfer_test.ipynb
+│   └── 06_why_transfer_failed.ipynb
+├── figures/
+├── results/
+├── .gitignore
 └── README.md
 ```
 
+| Notebook | What it does | Main outputs |
+|---|---|---|
+| 01_load_data | Loads GloFAS and Open-Meteo files, joins them by date, plots both rivers | `data/processed/*_joined.csv` |
+| 02_clean_and_split | Data checks, flood threshold, date split | `data/processed/*_clean.csv`, figures |
+| 03_first_model_and_errors | Baselines and first Random Forest | `results/first_model_errors.csv` |
+| 04_model_with_history | Adds previous days' rain and the leaf limit | `results/model_with_history_errors.csv` |
+| 05_transfer_test | Tests each river's model on the other | `results/transfer_errors.csv` |
+| 06_why_transfer_failed | Transfer with scaled inputs, with and without temperature | `results/transfer_scaled_errors.csv` |
+
 ---
 
-## Getting started
+## How to run
 
-### 1. Install
-```bash
-pip install pandas numpy matplotlib scikit-learn xarray netCDF4
-```
+1. Install the packages below (Anaconda is the easiest way).
+2. Download the data into `data/raw/` as described above.
+3. Open Jupyter from the `notebooks` folder.
+4. Run the notebooks **in order, 01 to 06**. Each one reads the files the previous one saved.
 
-### 2. Data (included in this repository)
-The raw data used in the project is included, so the notebooks run without any download.
+### Package versions used
 
-| Source | What | Licence |
-|---|---|---|
-| [GloFAS v4 historical](https://ewds.climate.copernicus.eu/) (Copernicus EWDS) | Daily river discharge | CEMS-FLOODS licence |
-| [Open-Meteo Historical Weather API](https://open-meteo.com/) (ERA5-based) | Daily rain, temperature, soil moisture (catchment points: 8 Severn, 13 Brahmaputra) | CC BY 4.0, non-commercial |
-
-Files:
-```
-data/raw/severn/glofas_*.nc
-data/raw/brahmaputra/glofas_*.nc
-data/raw/openmeteo/openmeteo_severn_catchment_2000_2024.csv
-data/raw/openmeteo/openmeteo_brahmaputra_catchment_2000_2024.csv
-data/processed/                      # created by notebooks 01 and 02
-```
-
-> Reuse of this data must keep the attribution: *"Contains modified Copernicus Emergency Management Service information 2026"* and *"Weather data from Open-Meteo (ERA5), CC BY 4.0"*. Open-Meteo data is for non-commercial use.
-
-### 3. Run
-Open the notebooks folder and run **01 → 06 in order** (Kernel → Restart & Run All). Each notebook saves the files the next one needs, and writes its results to `results/` and `figures/`.
+| Package | Version |
+|---|---|
+| Python | 3.11.17 |
+| pandas | 3.0.6 |
+| NumPy | 2.4.6 |
+| matplotlib | 3.11.2 |
+| scikit-learn | 1.9.1 |
+| xarray | 2026.9.0 |
 
 ---
 
 ## Limitations
 
-- **No lead time:** the models detect floods on the same day, so they don't give an early warning yet.
-- **Modelled flow:** GloFAS is a model output, not gauge measurements.
-- **Two rivers only:** the results are a case study, not a general rule.
-- **One model type** with untuned settings, and no time-series cross-validation.
+- GloFAS discharge is modelled, not measured at a gauge.
+- One test period (2020–2024) and no time-series cross-validation.
+- Same-day detection only, with no lead time.
+- Only two rivers and one model type (Random Forest).
 
 ## Future work
 
-- Predict floods **1–3 days ahead**
-- Test **more river pairs**, including similar ones
-- Add **catchment attributes** or fine-tune with a little local data
-- Use **gauge observations** where available
+- Predict 1–3 days ahead
+- Use a separate validation period or time-series cross-validation
+- Test more river pairs, including rivers with similar climates
+- Use gauge data where it is available
 
 ---
 
-## Acknowledgements and attribution
+## Licence and credits
 
-- Supervisor: **Dr Tamie Salter**, University of Hertfordshire.
-- Contains modified Copernicus Emergency Management Service information 2026.
-- Weather data from Open-Meteo (ERA5), CC BY 4.0.
-
-## Author
-
-**Hariharaan Murugesan Salaja**, MSc Data Science and Analytics, University of Hertfordshire
+Code: for academic assessment at the University of Hertfordshire.
+Data: Copernicus Emergency Management Service (GloFAS) and Open-Meteo (ERA5, CC BY 4.0).
